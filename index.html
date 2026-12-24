@@ -6,11 +6,12 @@
   <title>UAS Esai</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 720px; margin: 24px auto; padding: 0 16px; }
-    textarea { width: 100%; min-height: 110px; margin: 6px 0 16px; padding: 10px; }
+    textarea { width: 100%; min-height: 110px; margin: 6px 0 16px; padding: 10px; box-sizing: border-box; }
     .lock { position: fixed; inset: 0; background: #111; color: #fff; display: none; align-items: center; justify-content: center; padding: 24px; }
     .lock.show { display: flex; }
     .box { max-width: 420px; width: 100%; }
     input, button { padding: 10px; margin: 6px 0; width: 100%; box-sizing: border-box; }
+    #loginMsg { color: #b91c1c; font-size: 14px; min-height: 20px; }
   </style>
 </head>
 <body>
@@ -19,7 +20,8 @@
     <input id="nim" placeholder="NIM / Nomor Absen" />
     <input id="nama" placeholder="Nama Lengkap" />
     <input id="examCode" placeholder="Kode Ujian dari Dosen" />
-    <button onclick="startExam()">Mulai Ujian</button>
+    <button type="button" onclick="startExam()">Mulai Ujian</button>
+    <p id="loginMsg"></p>
   </div>
 
   <div id="examView" style="display:none;">
@@ -28,16 +30,16 @@
       <span id="statusInfo">Strike: 0 | Autosave: -</span>
     </div>
     <hr />
-    <label>1. Jelaskan konsep utama materi X.</label>
+    <label for="q1">1. Jelaskan konsep utama materi X.</label>
     <textarea id="q1" oninput="scheduleSave()"></textarea>
 
-    <label>2. Berikan contoh penerapan di lapangan.</label>
+    <label for="q2">2. Berikan contoh penerapan di lapangan.</label>
     <textarea id="q2" oninput="scheduleSave()"></textarea>
 
-    <label>3. Bandingkan dua pendekatan yang telah dibahas.</label>
+    <label for="q3">3. Bandingkan dua pendekatan yang telah dibahas.</label>
     <textarea id="q3" oninput="scheduleSave()"></textarea>
 
-    <button onclick="submitExam()">Kumpulkan Jawaban</button>
+    <button type="button" onclick="submitExam()">Kumpulkan Jawaban</button>
   </div>
 
   <div id="lockOverlay" class="lock">
@@ -45,49 +47,90 @@
       <h3>Sesi Terkunci (Terdeteksi Pindah Layar)</h3>
       <p>Tunjukkan HP ke dosen dan minta kode buka kunci sesi Anda.</p>
       <input id="unlockCode" placeholder="Masukkan 4 digit kode buka kunci" />
-      <button onclick="unlockExam()">Buka Kunci</button>
+      <button type="button" onclick="unlockExam()">Buka Kunci</button>
       <p id="lockMsg"></p>
     </div>
   </div>
 
   <script>
-    const API_URL = https://script.google.com/macros/s/AKfycbwfV4BPIRYktAnnRHOURHHc4qnndV4znupale0JovinaSziWs3dewIe7qODEVRhcPUeww/exec;
-    let state = { nim: '', nama: '', active: false, awayAt: 0, saveTimer: null };
+    const API_URL = 'GANTI_DENGAN_WEB_APP_URL';
+    const state = { nim: '', nama: '', active: false, awayAt: 0, saveTimer: null };
+    let lastStrikes = 0;
+
+    function setLoginMsg(msg) {
+      document.getElementById('loginMsg').textContent = msg || '';
+    }
 
     async function api(payload) {
+      if (!API_URL || !API_URL.startsWith('https://script.google.com/macros/s/')) {
+        throw new Error('API_URL belum diganti dengan URL Web App Apps Script (/exec).');
+      }
       const res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify(payload)
       });
-      return res.json();
+      const text = await res.text();
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        throw new Error('Respon bukan JSON (cek akses Deploy Apps Script = Anyone).');
+      }
     }
 
     async function startExam() {
+      const btn = document.querySelector('#loginView button');
       const nim = document.getElementById('nim').value.trim();
       const nama = document.getElementById('nama').value.trim();
       const exam_code = document.getElementById('examCode').value.trim();
-      const r = await api({ action: 'start', nim, nama, exam_code });
-      if (!r.ok) return alert('Gagal masuk: ' + r.error);
 
-      state.nim = nim; state.nama = nama; state.active = true;
-      loadLocalDraft();
-      document.getElementById('loginView').style.display = 'none';
-      document.getElementById('examView').style.display = 'block';
-      document.getElementById('studentInfo').textContent = `${nim} - ${nama}`;
-      updateStatus(r.strikes || 0, 'siap');
-      if (r.status === 'LOCKED') showLock(true);
+      setLoginMsg('');
+      if (!nim || !nama || !exam_code) {
+        setLoginMsg('Lengkapi NIM, Nama, dan Kode Ujian.');
+        return;
+      }
+
+      try {
+        if (btn) { btn.disabled = true; btn.textContent = 'Memproses...'; }
+        const r = await api({ action: 'start', nim, nama, exam_code });
+        if (!r.ok) {
+          setLoginMsg('Gagal masuk: ' + (r.error || 'UNKNOWN'));
+          return;
+        }
+
+        state.nim = nim;
+        state.nama = nama;
+        state.active = true;
+        loadLocalDraft();
+        document.getElementById('loginView').style.display = 'none';
+        document.getElementById('examView').style.display = 'block';
+        document.getElementById('studentInfo').textContent = nim + ' - ' + nama;
+        updateStatus(r.strikes || 0, 'siap');
+        if (r.status === 'LOCKED') showLock(true);
+      } catch (err) {
+        setLoginMsg(err && err.message ? err.message : String(err));
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Mulai Ujian'; }
+      }
     }
 
     function getAnswers() {
-      return [q1.value, q2.value, q3.value];
+      return [
+        document.getElementById('q1').value,
+        document.getElementById('q2').value,
+        document.getElementById('q3').value
+      ];
     }
 
     function loadLocalDraft() {
       const raw = localStorage.getItem('draft_' + state.nim);
       if (!raw) return;
-      const d = JSON.parse(raw);
-      q1.value = d[0] || ''; q2.value = d[1] || ''; q3.value = d[2] || '';
+      try {
+        const d = JSON.parse(raw);
+        document.getElementById('q1').value = d[0] || '';
+        document.getElementById('q2').value = d[1] || '';
+        document.getElementById('q3').value = d[2] || '';
+      } catch (e) {}
     }
 
     function scheduleSave() {
@@ -95,60 +138,73 @@
       const ans = getAnswers();
       localStorage.setItem('draft_' + state.nim, JSON.stringify(ans));
       clearTimeout(state.saveTimer);
-      state.saveTimer = setTimeout(async () => {
-        const r = await api({ action: 'save_answers', nim: state.nim, nama: state.nama, answers: ans });
-        updateStatus(null, r.ok ? 'tersimpan' : r.error);
+      state.saveTimer = setTimeout(async function () {
+        try {
+          const r = await api({ action: 'save_answers', nim: state.nim, nama: state.nama, answers: ans });
+          updateStatus(null, r.ok ? 'tersimpan' : r.error);
+        } catch (e) {
+          updateStatus(null, 'gagal simpan');
+        }
       }, 1500);
     }
 
-    // Debounce 1500ms agar notifikasi/keyboard sesaat tidak langsung mengunci
-    document.addEventListener('visibilitychange', () => {
+    document.addEventListener('visibilitychange', function () {
       if (!state.active) return;
       if (document.hidden) {
         state.awayAt = Date.now();
       } else if (state.awayAt && (Date.now() - state.awayAt) >= 1500) {
-        reportStrike('hidden_' + (Date.now() - state.awayAt) + 'ms');
+        const awayMs = Date.now() - state.awayAt;
         state.awayAt = 0;
+        reportStrike('hidden_' + awayMs + 'ms');
       }
     });
 
     async function reportStrike(detail) {
-      const r = await api({ action: 'strike', nim: state.nim, detail });
-      if (!r.ok) return;
-      updateStatus(r.strikes, r.status);
-      if (r.status === 'LOCKED') showLock(true);
+      try {
+        const r = await api({ action: 'strike', nim: state.nim, detail: detail });
+        if (!r.ok) return;
+        updateStatus(r.strikes, r.status);
+        if (r.status === 'LOCKED') showLock(true);
+      } catch (e) {}
     }
 
     function showLock(show) {
-      document.getElementById('lockOverlay').classList.toggle('show', show);
+      document.getElementById('lockOverlay').classList.toggle('show', Boolean(show));
     }
 
     async function unlockExam() {
       const unlock_code = document.getElementById('unlockCode').value.trim();
-      const r = await api({ action: 'unlock', nim: state.nim, unlock_code });
-      if (!r.ok) {
-        document.getElementById('lockMsg').textContent = 'Kode salah / gagal: ' + r.error;
-        return;
+      try {
+        const r = await api({ action: 'unlock', nim: state.nim, unlock_code: unlock_code });
+        if (!r.ok) {
+          document.getElementById('lockMsg').textContent = 'Kode salah / gagal: ' + r.error;
+          return;
+        }
+        document.getElementById('unlockCode').value = '';
+        document.getElementById('lockMsg').textContent = '';
+        showLock(false);
+        updateStatus(0, 'ACTIVE');
+      } catch (err) {
+        document.getElementById('lockMsg').textContent = err.message || String(err);
       }
-      document.getElementById('unlockCode').value = '';
-      document.getElementById('lockMsg').textContent = '';
-      showLock(false);
-      updateStatus(0, 'ACTIVE');
     }
 
     async function submitExam() {
       if (!confirm('Kumpulkan jawaban akhir?')) return;
-      const r = await api({ action: 'submit', nim: state.nim, nama: state.nama, answers: getAnswers() });
-      if (r.ok) {
-        state.active = false;
-        alert('Jawaban berhasil dikumpulkan.');
+      try {
+        const r = await api({ action: 'submit', nim: state.nim, nama: state.nama, answers: getAnswers() });
+        if (r.ok) {
+          state.active = false;
+          alert('Jawaban berhasil dikumpulkan.');
+        }
+      } catch (err) {
+        alert('Gagal mengumpulkan: ' + (err.message || String(err)));
       }
     }
 
-    let lastStrikes = 0;
     function updateStatus(strikes, note) {
       if (typeof strikes === 'number') lastStrikes = strikes;
-      document.getElementById('statusInfo').textContent = `Strike: ${lastStrikes} | Autosave: ${note}`;
+      document.getElementById('statusInfo').textContent = 'Strike: ' + lastStrikes + ' | Autosave: ' + note;
     }
   </script>
 </body>
