@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>UAS Esai</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 24px auto; padding: 0 16px; }
+    textarea { width: 100%; min-height: 110px; margin: 6px 0 16px; padding: 10px; }
+    .lock { position: fixed; inset: 0; background: #111; color: #fff; display: none; align-items: center; justify-content: center; padding: 24px; }
+    .lock.show { display: flex; }
+    .box { max-width: 420px; width: 100%; }
+    input, button { padding: 10px; margin: 6px 0; width: 100%; box-sizing: border-box; }
+  </style>
+</head>
+<body>
+  <div id="loginView">
+    <h2>Masuk Ujian Esai</h2>
+    <input id="nim" placeholder="NIM / Nomor Absen" />
+    <input id="nama" placeholder="Nama Lengkap" />
+    <input id="examCode" placeholder="Kode Ujian dari Dosen" />
+    <button onclick="startExam()">Mulai Ujian</button>
+  </div>
+
+  <div id="examView" style="display:none;">
+    <div style="display:flex;justify-content:space-between;gap:12px;">
+      <strong id="studentInfo"></strong>
+      <span id="statusInfo">Strike: 0 | Autosave: -</span>
+    </div>
+    <hr />
+    <label>1. Jelaskan konsep utama materi X.</label>
+    <textarea id="q1" oninput="scheduleSave()"></textarea>
+
+    <label>2. Berikan contoh penerapan di lapangan.</label>
+    <textarea id="q2" oninput="scheduleSave()"></textarea>
+
+    <label>3. Bandingkan dua pendekatan yang telah dibahas.</label>
+    <textarea id="q3" oninput="scheduleSave()"></textarea>
+
+    <button onclick="submitExam()">Kumpulkan Jawaban</button>
+  </div>
+
+  <div id="lockOverlay" class="lock">
+    <div class="box">
+      <h3>Sesi Terkunci (Terdeteksi Pindah Layar)</h3>
+      <p>Tunjukkan HP ke dosen dan minta kode buka kunci sesi Anda.</p>
+      <input id="unlockCode" placeholder="Masukkan 4 digit kode buka kunci" />
+      <button onclick="unlockExam()">Buka Kunci</button>
+      <p id="lockMsg"></p>
+    </div>
+  </div>
+
+  <script>
+    const API_URL = https://script.google.com/macros/s/AKfycbwfV4BPIRYktAnnRHOURHHc4qnndV4znupale0JovinaSziWs3dewIe7qODEVRhcPUeww/exec;
+    let state = { nim: '', nama: '', active: false, awayAt: 0, saveTimer: null };
+
+    async function api(payload) {
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload)
+      });
+      return res.json();
+    }
+
+    async function startExam() {
+      const nim = document.getElementById('nim').value.trim();
+      const nama = document.getElementById('nama').value.trim();
+      const exam_code = document.getElementById('examCode').value.trim();
+      const r = await api({ action: 'start', nim, nama, exam_code });
+      if (!r.ok) return alert('Gagal masuk: ' + r.error);
+
+      state.nim = nim; state.nama = nama; state.active = true;
+      loadLocalDraft();
+      document.getElementById('loginView').style.display = 'none';
+      document.getElementById('examView').style.display = 'block';
+      document.getElementById('studentInfo').textContent = `${nim} - ${nama}`;
+      updateStatus(r.strikes || 0, 'siap');
+      if (r.status === 'LOCKED') showLock(true);
+    }
+
+    function getAnswers() {
+      return [q1.value, q2.value, q3.value];
+    }
+
+    function loadLocalDraft() {
+      const raw = localStorage.getItem('draft_' + state.nim);
+      if (!raw) return;
+      const d = JSON.parse(raw);
+      q1.value = d[0] || ''; q2.value = d[1] || ''; q3.value = d[2] || '';
+    }
+
+    function scheduleSave() {
+      if (!state.active) return;
+      const ans = getAnswers();
+      localStorage.setItem('draft_' + state.nim, JSON.stringify(ans));
+      clearTimeout(state.saveTimer);
+      state.saveTimer = setTimeout(async () => {
+        const r = await api({ action: 'save_answers', nim: state.nim, nama: state.nama, answers: ans });
+        updateStatus(null, r.ok ? 'tersimpan' : r.error);
+      }, 1500);
+    }
+
+    // Debounce 1500ms agar notifikasi/keyboard sesaat tidak langsung mengunci
+    document.addEventListener('visibilitychange', () => {
+      if (!state.active) return;
+      if (document.hidden) {
+        state.awayAt = Date.now();
+      } else if (state.awayAt && (Date.now() - state.awayAt) >= 1500) {
+        reportStrike('hidden_' + (Date.now() - state.awayAt) + 'ms');
+        state.awayAt = 0;
+      }
+    });
+
+    async function reportStrike(detail) {
+      const r = await api({ action: 'strike', nim: state.nim, detail });
+      if (!r.ok) return;
+      updateStatus(r.strikes, r.status);
+      if (r.status === 'LOCKED') showLock(true);
+    }
+
+    function showLock(show) {
+      document.getElementById('lockOverlay').classList.toggle('show', show);
+    }
+
+    async function unlockExam() {
+      const unlock_code = document.getElementById('unlockCode').value.trim();
+      const r = await api({ action: 'unlock', nim: state.nim, unlock_code });
+      if (!r.ok) {
+        document.getElementById('lockMsg').textContent = 'Kode salah / gagal: ' + r.error;
+        return;
+      }
+      document.getElementById('unlockCode').value = '';
+      document.getElementById('lockMsg').textContent = '';
+      showLock(false);
+      updateStatus(0, 'ACTIVE');
+    }
+
+    async function submitExam() {
+      if (!confirm('Kumpulkan jawaban akhir?')) return;
+      const r = await api({ action: 'submit', nim: state.nim, nama: state.nama, answers: getAnswers() });
+      if (r.ok) {
+        state.active = false;
+        alert('Jawaban berhasil dikumpulkan.');
+      }
+    }
+
+    let lastStrikes = 0;
+    function updateStatus(strikes, note) {
+      if (typeof strikes === 'number') lastStrikes = strikes;
+      document.getElementById('statusInfo').textContent = `Strike: ${lastStrikes} | Autosave: ${note}`;
+    }
+  </script>
+</body>
+</html>
